@@ -1,36 +1,76 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Flight payload chunk-list duplication repro
 
-## Getting Started
+Minimal reproduction for a scalability issue in the RSC flight payload emitted
+by Next.js App Router production builds (Turbopack): **every client-module
+reference row repeats the entire chunk URL list of its chunk group**, so the
+same list of URLs is serialized dozens of times into the SSR HTML.
 
-First, run the development server:
+Each client reference row in `self.__next_f` looks like:
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```
+N:I[moduleId, ["/_next/static/chunks/a.js", "/_next/static/chunks/b.js", ...], exportName]
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The second element is the full chunk list of the module's chunk group. Since
+Turbopack merges a page's client modules into a shared chunk group, all
+references on the page carry an identical copy of the same URL list. The
+redundant bytes grow as `(number of client references) x (chunk group size)`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Setup
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm install
+node scripts/generate-components.mjs   # (components are committed; rerun to regenerate)
+npm run build
+npm run start
+node analyze.mjs http://localhost:3000/
+```
 
-## Learn More
+The page (`src/app/page.tsx`) statically imports 30 small `'use client'`
+components and adds 3 `next/dynamic` client components — an ordinary page
+shape. `analyze.mjs` decodes the `self.__next_f` flight payload from the SSR
+HTML and counts chunk-URL strings.
 
-To learn more about Next.js, take a look at the following resources:
+## Measured output (this repro, next 16.2.10, default Turbopack build)
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```
+target                         http://localhost:3000/
+HTML bytes (raw)               15,960
+flight payload bytes (decoded) 10,235 (64.1% of HTML)
+client module reference rows   41
+chunk-URL strings in flight    117
+unique chunk files             5
+duplication factor             23.4x
+bytes of chunk-URL text        4,568 (28.6% of HTML)
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Even in this minimal app, chunk-URL text is ~29% of the whole document and
+each unique URL is repeated ~23 times.
 
-## Deploy on Vercel
+## Production-scale numbers (motivation)
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+The same script run against a real-world production page
+(https://staging.firefly.social/profile/farcaster/3, Next.js 16.2.x +
+Turbopack, custom immutable asset path):
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```
+target                         https://staging.firefly.social/profile/farcaster/3
+HTML bytes (raw)               473,786
+flight payload bytes (decoded) 357,251 (75.4% of HTML)
+client module reference rows   74
+chunk-URL strings in flight    2770
+unique chunk files             64
+duplication factor             43.3x
+bytes of chunk-URL text        135,749 (28.7% of HTML)
+```
+
+~2,800 chunk-URL strings of which only 64 are unique — ≈136KB of pure URL
+text, ~29% of the document. Before that app switched to hash-only immutable
+asset paths, every URL also carried a `?dpl=` skew-protection suffix, pushing
+URL text past 200KB per page.
+
+Gzip absorbs most of the wire cost, but the raw-byte parse/memory cost and
+TTFB streaming overhead remain, and both scale multiplicatively with page
+complexity. A dictionary/dedup encoding — emit each chunk list once and
+reference it by id, analogous to how the flight payload already deduplicates
+repeated rows — would eliminate nearly all of it.
