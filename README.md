@@ -31,18 +31,21 @@ components and adds 3 `next/dynamic` client components — an ordinary page
 shape. `analyze.mjs` decodes the `self.__next_f` flight payload from the SSR
 HTML and counts chunk-URL strings.
 
-## Measured output (this repro, next 16.2.10, default Turbopack build)
+## Measured output (this repro, next 16.3.0-canary.79, default Turbopack build)
 
 ```
 target                         http://localhost:3000/
-HTML bytes (raw)               15,960
-flight payload bytes (decoded) 10,235 (64.1% of HTML)
+HTML bytes (raw)               15,869
+flight payload bytes (decoded) 10,302 (64.9% of HTML)
 client module reference rows   41
 chunk-URL strings in flight    117
 unique chunk files             5
 duplication factor             23.4x
-bytes of chunk-URL text        4,568 (28.6% of HTML)
+bytes of chunk-URL text        4,568 (28.8% of HTML)
 ```
+
+The latest stable release (16.2.10) produces the same result
+(15,960 B HTML / 117 URL strings / 5 unique / 23.4x).
 
 Even in this minimal app, chunk-URL text is ~29% of the whole document and
 each unique URL is repeated ~23 times.
